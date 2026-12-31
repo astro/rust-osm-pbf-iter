@@ -119,14 +119,10 @@ mod tests {
                     Primitive::Node(node) => {
                         element = "node";
                         attrs.push(format!("id=\"{}\"", node.id));
+                        tags.extend(node.tags().map(|(k, v)| (escape_xml(k), escape_xml(v))));
                         dump_info(node.info, &mut attrs);
                         attrs.push(format!("lat=\"{:.7?}\"", node.lat));
                         attrs.push(format!("lon=\"{:.7?}\"", node.lon));
-                        tags.extend(
-                            node.tags
-                                .iter()
-                                .map(|(k, v)| (escape_xml(k), escape_xml(v))),
-                        );
                     }
                     Primitive::Way(way) => {
                         element = "way";
