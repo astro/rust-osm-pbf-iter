@@ -5,7 +5,7 @@ type Indices<'a> = PackedIter<'a, PackedVarint, u32>;
 
 #[derive(Clone)]
 enum Values<'a> {
-    Separate(Indices<'a>),
+    Separate { indices: Indices<'a> },
     // Dense nodes store alternating keys and values in the same stream.
     Interleaved { pairs_left: usize },
 }
@@ -21,7 +21,9 @@ impl<'a> TagsIter<'a> {
     pub fn new(stringtable: &'a [&'a str]) -> Self {
         TagsIter {
             keys: Indices::new(&[]),
-            values: Values::Separate(Indices::new(&[])),
+            values: Values::Separate {
+                indices: Indices::new(&[]),
+            },
             stringtable,
         }
     }
@@ -43,7 +45,9 @@ impl<'a> TagsIter<'a> {
     }
 
     pub fn set_values(&mut self, buf: &'a [u8]) {
-        self.values = Values::Separate(Indices::new(buf));
+        self.values = Values::Separate {
+            indices: Indices::new(buf),
+        };
     }
 }
 
@@ -52,7 +56,7 @@ impl<'a> Iterator for TagsIter<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         let (key, value) = match &mut self.values {
-            Values::Separate(values) => (self.keys.next()?, values.next()?),
+            Values::Separate { indices } => (self.keys.next()?, indices.next()?),
             Values::Interleaved { pairs_left } => {
                 *pairs_left = pairs_left.checked_sub(1)?;
                 (self.keys.next()?, self.keys.next()?)
