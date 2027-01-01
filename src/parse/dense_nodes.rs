@@ -1,6 +1,5 @@
 use crate::{
-    Node, PrimitiveBlock, delimited::DelimitedIter, delta::DeltaEncodedIter,
-    dense_info::DenseInfoParser,
+    Node, PrimitiveBlock, delta::DeltaEncodedIter, dense_info::DenseInfoParser, tags::TagsIter,
 };
 use protobuf_iter::*;
 
@@ -10,7 +9,7 @@ pub struct DenseNodesParser<'a> {
     lats: DeltaEncodedIter<'a, PackedVarint, i64>,
     lons: DeltaEncodedIter<'a, PackedVarint, i64>,
     infos: Option<DenseInfoParser<'a>>,
-    keys_vals: DelimitedIter<'a, PackedVarint, u32>,
+    keys_vals: PackedIter<'a, PackedVarint, u32>,
 }
 
 impl<'a> DenseNodesParser<'a> {
@@ -27,7 +26,8 @@ impl<'a> DenseNodesParser<'a> {
                 .tag::<ParseValue<'a>>(5)
                 .nth(0)
                 .and_then(|value| DenseInfoParser::new(primitive_block, *value)),
-            keys_vals: DelimitedIter::new(iter.clone().tag::<ParseValue<'a>>(10).nth(0)?),
+            // The field may be omitted when all nodes are tagless.
+            keys_vals: PackedIter::new(iter.tag::<&[u8]>(10).next().unwrap_or_default()),
         })
     }
 }
@@ -36,15 +36,6 @@ impl<'a> Iterator for DenseNodesParser<'a> {
     type Item = Node<'a>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let mut keys_vals = self.keys_vals.next()?.into_iter();
-        let tag_hint = keys_vals.size_hint().1.unwrap_or(keys_vals.size_hint().0);
-        let mut tags = Vec::with_capacity(tag_hint);
-        while let (Some(k), Some(v)) = (keys_vals.next(), keys_vals.next()) {
-            let key = self.primitive_block.stringtable[k as usize];
-            let val = self.primitive_block.stringtable[v as usize];
-            tags.push((key, val));
-        }
-
         let info = self.infos.as_mut().and_then(|infos| infos.next());
 
         Some(Node {
@@ -52,7 +43,44 @@ impl<'a> Iterator for DenseNodesParser<'a> {
             lat: self.primitive_block.convert_lat(self.lats.next()?),
             lon: self.primitive_block.convert_lon(self.lons.next()?),
             info,
-            tags,
+            tags_iter: TagsIter::dense(&self.primitive_block.stringtable, &mut self.keys_vals),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Three delta-coded IDs and coordinates, before the optional keys_vals field.
+    const NODES: &[u8] = &[10, 3, 2, 2, 2, 66, 3, 0, 0, 0, 74, 3, 0, 0, 0];
+
+    #[test]
+    fn dense_tags_are_independent_of_node_iteration() {
+        let mut block = PrimitiveBlock::parse(&[]);
+        block.stringtable = vec![""; 130];
+        block.stringtable[1..5].copy_from_slice(&["name", "A", "lit", "yes"]);
+        block.stringtable[129] = "B";
+        // Two tags, no tags, then one tag with a multi-byte value index.
+        let data = [NODES, &[82, 10, 1, 2, 3, 4, 0, 0, 1, 129, 1, 0]].concat();
+        let mut nodes = DenseNodesParser::new(&block, &data).unwrap();
+        let first = nodes.next().unwrap();
+        assert_eq!(nodes.next().unwrap().tags().next(), None);
+        let last = nodes.next().unwrap();
+        assert!(nodes.next().is_none());
+        assert!(last.tags().eq([("name", "B")]));
+        assert!(first.tags().eq([("name", "A"), ("lit", "yes")]));
+        let mut tags = first.tags();
+        assert_eq!(tags.nth(2), None);
+        assert_eq!(tags.next(), None);
+    }
+
+    #[test]
+    fn dense_nodes_without_tags() {
+        let block = PrimitiveBlock::parse(&[]);
+        for data in [NODES.to_vec(), [NODES, &[82, 0]].concat()] {
+            let nodes = DenseNodesParser::new(&block, &data).unwrap();
+            assert!(nodes.map(|node| node.tags().count()).eq([0, 0, 0]));
+        }
     }
 }

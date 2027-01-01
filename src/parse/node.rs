@@ -11,7 +11,7 @@ pub struct Node<'a> {
     pub lat: f64,
     pub lon: f64,
     pub info: Option<Info<'a>>,
-    pub tags: Vec<(&'a str, &'a str)>,
+    pub(super) tags_iter: TagsIter<'a>,
 }
 
 impl<'a> Node<'a> {
@@ -46,8 +46,27 @@ impl<'a> Node<'a> {
             lat,
             lon,
             info,
-            tags: tags_iter.collect(),
+            tags_iter,
         }
+    }
+
+    /// Iterate over this node's tags without allocating a vector.
+    /// Each call starts at the first tag, just like on ways and relations.
+    /// Use `node.tags().collect::<Vec<_>>()` if you need the previous vector representation.
+    ///
+    /// ```
+    /// use osm_pbf_iter::{Primitive, tags::TagsIter};
+    ///
+    /// fn tags<'a>(primitive: &Primitive<'a>) -> TagsIter<'a> {
+    ///     match primitive {
+    ///         Primitive::Node(node) => node.tags(),
+    ///         Primitive::Way(way) => way.tags(),
+    ///         Primitive::Relation(relation) => relation.tags(),
+    ///     }
+    /// }
+    /// ```
+    pub fn tags(&self) -> TagsIter<'a> {
+        self.tags_iter.clone()
     }
 }
 
@@ -65,5 +84,22 @@ impl<'a> Eq for Node<'a> {}
 impl<'a> PartialEq for Node<'a> {
     fn eq(&self, other: &Self) -> bool {
         self.id == other.id
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn node_tags_are_repeatable() {
+        let mut block = PrimitiveBlock::parse(&[]);
+        block.stringtable = vec!["", "name", "A", "lit", "yes"];
+        let node = Node::parse(&block, &[18, 2, 1, 3, 26, 2, 2, 4]);
+        let mut first = node.tags();
+        assert_eq!(first.next(), Some(("name", "A")));
+        assert!(node.tags().eq([("name", "A"), ("lit", "yes")]));
+        assert_eq!(first.next(), Some(("lit", "yes")));
+        assert_eq!(first.next(), None);
     }
 }
